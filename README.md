@@ -104,4 +104,4 @@ bash git-branch-compare-setup.sh
 
 ## License
 
-Add your license of choice here.
+GPL v3
