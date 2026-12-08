@@ -1,7 +1,9 @@
 <?php
 /**
- * branch-compare.php  - tiny read-only git helper for branch-compare.html
+ * git-branch-compare.php - tiny read-only git helper for git-branch-compare.html
  * DEV TOOL ONLY: delete both files before deploying to production.
+ *
+ * Actions: branches | diff (branch / all / staged / unstaged) | log | commit
  */
 header('Content-Type: application/json');
 
@@ -44,31 +46,94 @@ function fail(string $msg, int $code = 400): void {
     exit;
 }
 
+/** Shared diff flags: no color/ext-diff, rename detection, context, whitespace. */
+function diffFlags(): array {
+    $ctx = max(0, min(99999, (int)($_GET['ctx'] ?? 3)));
+    $flags = ['--no-color', '--no-ext-diff', '-M', '-U' . $ctx];
+    if (($_GET['ws'] ?? '') === '1') $flags[] = '-w';
+    return $flags;
+}
+
 $root = repoRoot();
 if (!$root) fail('No .git folder found above ' . __DIR__, 500);
 
 $action = $_GET['action'] ?? '';
 
+/* ---- list branches ---- */
 if ($action === 'branches') {
     [, $out] = git($root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']);
     $branches = array_values(array_filter(array_map('trim', explode("\n", $out)),
         fn($b) => $b !== '' && !preg_match('#/HEAD$#', $b) && $b !== 'origin'));
     [, $cur] = git($root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    echo json_encode(['branches' => $branches, 'current' => trim($cur), 'repo' => basename($root)]);
+    echo json_encode([
+        'branches' => $branches,
+        'current'  => trim($cur),
+        'repo'     => basename($root),
+        'root'     => $root,
+    ]);
     exit;
 }
 
+/* ---- diff: branch vs branch, or uncommitted changes ---- */
 if ($action === 'diff') {
+    $src = $_GET['src'] ?? 'branch';
+    $args = array_merge(['diff'], diffFlags());
+
+    if ($src === 'all')           { $args[] = 'HEAD'; }      // staged + unstaged vs HEAD
+    elseif ($src === 'staged')    { $args[] = '--cached'; }
+    elseif ($src === 'unstaged')  { /* plain git diff */ }
+    elseif ($src === 'branch') {
+        $base = $_GET['base'] ?? '';
+        $head = $_GET['head'] ?? '';
+        if (!okRef($base) || !okRef($head)) fail('Invalid branch name');
+        $dots = ($_GET['mode'] ?? '...') === '..' ? '..' : '...';
+        $args[] = $base . $dots . $head;
+    } else {
+        fail('Unknown diff source');
+    }
+    $args[] = '--';
+
+    [$code, $out, $err] = git($root, $args);
+    if ($code !== 0) fail(trim($err) ?: 'git diff failed', 500);
+    echo json_encode(['diff' => $out]);
+    exit;
+}
+
+/* ---- commits on head that are not on base, plus ahead/behind counts ---- */
+if ($action === 'log') {
     $base = $_GET['base'] ?? '';
     $head = $_GET['head'] ?? '';
     if (!okRef($base) || !okRef($head)) fail('Invalid branch name');
-    $dots = ($_GET['mode'] ?? '...') === '..' ? '..' : '...';
-    $ctx = max(0, min(99999, (int)($_GET['ctx'] ?? 3)));
-    $args = ['diff', '--no-color', '--no-ext-diff', '-M', '-U' . $ctx];
-    if (($_GET['ws'] ?? '') === '1') $args[] = '-w';
-    $args[] = $base . $dots . $head;
+
+    [$code, $out, $err] = git($root, [
+        'log', '--no-color', '-n', '300',
+        '--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s',
+        $head, '^' . $base, '--',
+    ]);
+    if ($code !== 0) fail(trim($err) ?: 'git log failed', 500);
+
+    $commits = [];
+    foreach (explode("\n", trim($out)) as $line) {
+        if ($line === '') continue;
+        [$sha, $short, $author, $when, $subject] = array_pad(explode("\x1f", $line), 5, '');
+        $commits[] = compact('sha', 'short', 'author', 'when', 'subject');
+    }
+
+    [$c2, $cnt] = git($root, ['rev-list', '--left-right', '--count', $base . '...' . $head, '--']);
+    $behind = $ahead = 0;
+    if ($c2 === 0) [$behind, $ahead] = array_map('intval', preg_split('/\s+/', trim($cnt)) + [0, 0]);
+
+    echo json_encode(['commits' => $commits, 'ahead' => $ahead, 'behind' => $behind]);
+    exit;
+}
+
+/* ---- diff of a single commit ---- */
+if ($action === 'commit') {
+    $sha = $_GET['sha'] ?? '';
+    if (!preg_match('/^[0-9a-fA-F]{4,64}$/', $sha)) fail('Invalid commit');
+    $args = array_merge(['show', '-m', '--first-parent', '--format='], diffFlags(), [$sha, '--']);
     [$code, $out, $err] = git($root, $args);
-    if ($code !== 0) fail(trim($err) ?: 'git diff failed', 500);
+    if ($code !== 0) fail(trim($err) ?: 'git show failed', 500);
     echo json_encode(['diff' => $out]);
     exit;
 }
