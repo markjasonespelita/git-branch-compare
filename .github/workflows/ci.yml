@@ -5,6 +5,7 @@ on:
     branches:
       - 'feature/**'
       - develop
+      - main
       - master
 
 jobs:
@@ -25,8 +26,8 @@ jobs:
       #   run: php artisan test
 
   release:
-    name: Semantic Release (master only)
-    if: github.ref == 'refs/heads/master'
+    name: Semantic Release (main or master)
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     needs: ci
     runs-on: ubuntu-latest
     # one release at a time, never cancel a release that is already running
